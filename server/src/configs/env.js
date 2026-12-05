@@ -11,6 +11,38 @@ const DEV_DEFAULTS = {
 };
 
 /**
+ * Parse Express trust proxy setting safely from TRUST_PROXY env variable.
+ * Accepts "true", "false", non-negative integer hop counts ("1", "2"), or Express subnet strings.
+ */
+export function parseTrustProxy(rawValue) {
+  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === "") {
+    return false;
+  }
+  const normalized = String(rawValue).trim();
+  const lower = normalized.toLowerCase();
+  if (lower === "true") return true;
+  if (lower === "false") return false;
+  if (/^\d+$/.test(normalized)) {
+    return Number.parseInt(normalized, 10);
+  }
+  if (/^-?\d+$/.test(normalized)) {
+    throw new Error(`Invalid TRUST_PROXY value: ${rawValue}`);
+  }
+  return normalized;
+}
+
+export function parseIntEnv(rawValue, fallback, { name, min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
+  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === "") {
+    return fallback;
+  }
+  const parsed = Number(rawValue);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`Invalid ${name || "numeric"} value: ${rawValue}`);
+  }
+  return parsed;
+}
+
+/**
  * Validate runtime environment variables and fail fast on missing/insecure production config.
  */
 export function validateEnv(rawEnv = process.env) {
@@ -27,6 +59,107 @@ export function validateEnv(rawEnv = process.env) {
   const parsedPort = Number(rawEnv.PORT);
   if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
     throw new Error(`Invalid PORT value: ${rawEnv.PORT}`);
+  }
+
+  const trustProxy = parseTrustProxy(rawEnv.TRUST_PROXY);
+  const pgPoolMax = parseIntEnv(rawEnv.PG_POOL_MAX, 20, { name: "PG_POOL_MAX", min: 1, max: 200 });
+  const pgPoolIdleTimeoutMs = parseIntEnv(rawEnv.PG_POOL_IDLE_TIMEOUT_MS, 30000, {
+    name: "PG_POOL_IDLE_TIMEOUT_MS",
+    min: 0,
+    max: 300000,
+  });
+  const pgPoolConnectionTimeoutMs = parseIntEnv(rawEnv.PG_POOL_CONNECTION_TIMEOUT_MS, 15000, {
+    name: "PG_POOL_CONNECTION_TIMEOUT_MS",
+    min: 100,
+    max: 60000,
+  });
+  const pgStatementTimeoutMs = parseIntEnv(rawEnv.PG_STATEMENT_TIMEOUT_MS, 10000, {
+    name: "PG_STATEMENT_TIMEOUT_MS",
+    min: 0,
+    max: 120000,
+  });
+
+  const paymentProvider = String(rawEnv.PAYMENT_PROVIDER || "mock").trim().toLowerCase();
+  if (!["mock", "razorpay"].includes(paymentProvider)) {
+    throw new Error(`Invalid PAYMENT_PROVIDER value: ${rawEnv.PAYMENT_PROVIDER}`);
+  }
+
+  const razorpayMode = String(rawEnv.RAZORPAY_MODE || "test").trim().toLowerCase();
+  if (razorpayMode !== "test") {
+    throw new Error("RAZORPAY_MODE must be 'test'; Live Mode is strictly disabled in FlashCart");
+  }
+
+  const razorpayKeyId = rawEnv.RAZORPAY_KEY_ID ? String(rawEnv.RAZORPAY_KEY_ID).trim() : "";
+  const razorpayKeySecret = rawEnv.RAZORPAY_KEY_SECRET ? String(rawEnv.RAZORPAY_KEY_SECRET).trim() : "";
+  const razorpayWebhookSecret = rawEnv.RAZORPAY_WEBHOOK_SECRET
+    ? String(rawEnv.RAZORPAY_WEBHOOK_SECRET).trim()
+    : "";
+  const razorpayAutoCapture =
+    rawEnv.RAZORPAY_AUTO_CAPTURE === undefined
+      ? true
+      : String(rawEnv.RAZORPAY_AUTO_CAPTURE).trim().toLowerCase() !== "false";
+
+  if (razorpayKeyId.startsWith("rzp_live_")) {
+    throw new Error("Live Razorpay keys (rzp_live_*) are forbidden; only rzp_test_* is permitted");
+  }
+
+  if (paymentProvider === "razorpay") {
+    if (!razorpayKeyId || !razorpayKeyId.startsWith("rzp_test_")) {
+      throw new Error("RAZORPAY_KEY_ID must be a Test Mode key starting with 'rzp_test_' when PAYMENT_PROVIDER=razorpay");
+    }
+    if (!razorpayKeySecret) {
+      throw new Error("RAZORPAY_KEY_SECRET is required when PAYMENT_PROVIDER=razorpay");
+    }
+    if (isProd && !razorpayWebhookSecret) {
+      throw new Error("RAZORPAY_WEBHOOK_SECRET is required in production when PAYMENT_PROVIDER=razorpay");
+    }
+  }
+
+  const googleClientId = rawEnv.GOOGLE_CLIENT_ID ? String(rawEnv.GOOGLE_CLIENT_ID).trim() : "";
+  const googleClientSecret = rawEnv.GOOGLE_CLIENT_SECRET
+    ? String(rawEnv.GOOGLE_CLIENT_SECRET).trim()
+    : "";
+  const googleCallbackUrl = rawEnv.GOOGLE_CALLBACK_URL
+    ? String(rawEnv.GOOGLE_CALLBACK_URL).trim()
+    : "";
+  const googleAllowedRedirectUrl = rawEnv.GOOGLE_ALLOWED_REDIRECT_URL
+    ? String(rawEnv.GOOGLE_ALLOWED_REDIRECT_URL).trim()
+    : "";
+
+  const anyGoogleOAuthVarSet = Boolean(googleClientId || googleClientSecret || googleCallbackUrl);
+  if (anyGoogleOAuthVarSet) {
+    if (!googleClientId || !googleClientSecret || !googleCallbackUrl) {
+      throw new Error(
+        "GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_CALLBACK_URL must all be set together when enabling Google OAuth"
+      );
+    }
+    let parsedCb;
+    try {
+      parsedCb = new URL(googleCallbackUrl);
+    } catch {
+      throw new Error("GOOGLE_CALLBACK_URL must be a valid http/https URL");
+    }
+    if (!["http:", "https:"].includes(parsedCb.protocol)) {
+      throw new Error("GOOGLE_CALLBACK_URL must use http or https protocol");
+    }
+  }
+
+  if (googleAllowedRedirectUrl) {
+    const allowedEntries = googleAllowedRedirectUrl
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    for (const entry of allowedEntries) {
+      let parsedRedirect;
+      try {
+        parsedRedirect = new URL(entry);
+      } catch {
+        throw new Error(`Invalid GOOGLE_ALLOWED_REDIRECT_URL entry: ${entry}`);
+      }
+      if (!["http:", "https:"].includes(parsedRedirect.protocol)) {
+        throw new Error(`GOOGLE_ALLOWED_REDIRECT_URL must use http or https protocol: ${entry}`);
+      }
+    }
   }
 
   if (isProd) {
@@ -76,6 +209,22 @@ export function validateEnv(rawEnv = process.env) {
     CORS_ORIGIN:
       rawEnv.CORS_ORIGIN ||
       (isProd ? "" : "http://localhost:5173,http://127.0.0.1:5173"),
+    TRUST_PROXY: trustProxy,
+    PG_POOL_MAX: pgPoolMax,
+    PG_POOL_IDLE_TIMEOUT_MS: pgPoolIdleTimeoutMs,
+    PG_POOL_CONNECTION_TIMEOUT_MS: pgPoolConnectionTimeoutMs,
+    PG_STATEMENT_TIMEOUT_MS: pgStatementTimeoutMs,
+    PAYMENT_PROVIDER: paymentProvider,
+    RAZORPAY_MODE: razorpayMode,
+    RAZORPAY_KEY_ID: razorpayKeyId,
+    RAZORPAY_KEY_SECRET: razorpayKeySecret,
+    RAZORPAY_WEBHOOK_SECRET: razorpayWebhookSecret,
+    RAZORPAY_AUTO_CAPTURE: razorpayAutoCapture,
+    GOOGLE_CLIENT_ID: googleClientId,
+    GOOGLE_CLIENT_SECRET: googleClientSecret,
+    GOOGLE_CALLBACK_URL: googleCallbackUrl,
+    GOOGLE_ALLOWED_REDIRECT_URL:
+      googleAllowedRedirectUrl || (isProd ? "" : "http://localhost:5173"),
   };
 }
 

@@ -13,14 +13,21 @@ const SCHEMA_ROOT = path.resolve(__dirname, "../src/schema");
  */
 export const MIGRATION_ORDER = [
   "users/users.sql",
+  "users/002_user_roles.sql",
+  "users/003_security_events.sql",
+  "users/004_oauth_identities.sql",
   "auth/auth.schema.sql",
   "products/product.schema.sql",
   "flash-sales/flash_sale.schema.sql",
   "reservations/reservation.schema.sql",
+  "reservations/002_user_claim_quotas.sql",
+  "reservations/003_reservation_idempotency.sql",
   "orders/order.schema.sql",
   "payments/payment.schema.sql",
   "payments/webhook.schema.sql",
+  "payments/002_webhook_processing_state.sql",
   "payments/refund.schema.sql",
+  "payments/003_razorpay_provider_fields.sql",
   "outbox/outbox.schema.sql",
 ];
 

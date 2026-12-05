@@ -13,6 +13,7 @@ ENV NODE_ENV=production
 COPY --from=deps /app/node_modules ./node_modules
 COPY package*.json ./
 COPY server.js ./
+COPY worker.js ./
 COPY scripts ./scripts
 COPY src ./src
 

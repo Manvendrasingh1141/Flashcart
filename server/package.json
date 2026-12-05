@@ -4,12 +4,18 @@
   "description": "",
   "main": "server.js",
   "scripts": {
+    "start": "node server.js",
+    "start:worker": "node worker.js",
     "test": "node --test tests/**/*.test.js",
     "test:unit": "node --test tests/unit/**/*.test.js",
-    "test:integration": "node --test tests/integration/**/*.test.js",
+    "test:integration": "node --test --test-concurrency=1 tests/integration/**/*.test.js",
     "migrate": "node scripts/migrate.js",
+    "role:set": "node scripts/set-user-role.js",
     "bench": "node scripts/flash-sale-benchmark.js",
-    "dev": "nodemon server.js"
+    "load:http": "node scripts/http-sale-load.js",
+    "dev": "nodemon server.js",
+    "dev:worker": "nodemon worker.js",
+    "dev:combined": "ENABLE_BACKGROUND_WORKERS=true nodemon server.js"
   },
   "keywords": [],
   "author": "",
@@ -21,6 +27,7 @@
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
+    "google-auth-library": "^11.3.4",
     "ioredis": "^6.1.0",
     "jsonwebtoken": "^9.0.3",
     "nodemailer": "^10.6.1",
